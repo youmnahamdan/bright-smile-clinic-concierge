@@ -54,7 +54,7 @@ body {
   background: var(--page);
 }
 
-button, input { font: inherit; }
+button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 
@@ -417,7 +417,10 @@ h1 {
   gap: 16px;
 }
 
-.booking-row input {
+
+.booking-form input,
+.booking-form select,
+.booking-form textarea {
   width: 100%;
   padding: 10px 12px;
   border: 1px solid #D3E0E2;
@@ -425,6 +428,29 @@ h1 {
   color: var(--navy);
   font-size: 15px;
   background: #fff;
+}
+
+.booking-form textarea {
+  resize: vertical;
+  min-height: 80px;
+}
+
+.booking-form ::placeholder { color: #6F8389; }
+
+.booking-form select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 38px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,...");   /* keep your existing value */
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 18px;
+}
+
+.booking-form select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .booking-actions {
