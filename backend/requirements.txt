@@ -6,3 +6,4 @@ pytest
 httpx
 anthropic
 pydantic
+langchain_text_splitters
