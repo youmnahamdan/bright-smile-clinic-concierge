@@ -3,14 +3,21 @@ import "./App.css";
 import logo from "./assets/logo.svg";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
-
-const SERVICES = ["General checkup", "Teeth cleaning", "Teeth whitening", "Consultation"];
-const TIMES = ["Morning", "Afternoon"];
 const SUGGESTIONS = ["What services do you offer?", "What are your opening hours?"];
 
 const GREETING = {
   role: "assistant",
   text: "Hello! Welcome to Bright Smile. I'm your virtual receptionist. How can I help you today?",
+};
+
+const EMPTY_BOOKING = {
+  service: "",
+  date: "",
+  slot: null,
+  name: "",
+  phone: "",
+  email: "",
+  notes: "",
 };
 
 function Sparkle({ className }) {
@@ -25,12 +32,42 @@ function getRoute() {
   return window.location.hash === "#/assistant" ? "assistant" : "home";
 }
 
+function formatTime(t) {
+    const [h, m] = t.split(":").map(Number);
+    return new Date(2000, 0, 1, h, m).toLocaleTimeString(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  }
+
 function App() {
   const [route, setRoute] = useState(getRoute);
   const [messages, setMessages] = useState([GREETING]);
   const [bookingOpen, setBookingOpen] = useState(false);
-  const [booking, setBooking] = useState({ service: "", date: "", time: "" });
+  const [booking, setBooking] = useState(EMPTY_BOOKING);
+  const [submitting, setSubmitting] = useState(false);
   const [apiStatus, setApiStatus] = useState("");
+  const [services, setServices] = useState([]);
+  const [servicesStatus, setServicesStatus] = useState("loading"); // loading | ready | error
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    fetch(`${API_URL}/api/services`, { signal: controller.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error();
+        return res.json();
+      })
+      .then((data) => {
+        setServices(Array.isArray(data.services) ? data.services : []);
+        setServicesStatus("ready");
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") setServicesStatus("error");
+      });
+
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     const onHash = () => setRoute(getRoute());
@@ -69,23 +106,68 @@ function App() {
     go("assistant");
   }
 
-  function submitBooking() {
-    const { service, date, time } = booking;
-    if (!service || !date || !time) return;
-    const nice = new Date(`${date}T00:00`).toLocaleDateString(undefined, {
-      weekday: "long",
-      day: "numeric",
-      month: "long",
-    });
-    setMessages((m) => [
-      ...m,
-      {
-        role: "assistant",
-        text: `Your request is ready: ${service}, ${nice}, ${time.toLowerCase()}. Online confirmation will be enabled once the booking system is connected.`,
-      },
-    ]);
-    setBookingOpen(false);
-    setBooking({ service: "", date: "", time: "" });
+  async function submitBooking() {
+    if (submitting) return;
+    const { service, date, slot, name, phone, email, notes } = booking;
+    if (!service || !date || !slot) return;
+
+    // 1. Build exactly what the API expects
+    const payload = {
+      name: name.trim(),
+      email: email.trim(),
+      phone: phone.trim(),
+      date,                  // "2026-12-07"
+      time: slot.time,       // "13:30"
+      slot_id: slot.id,
+      session_type: service,
+      notes: notes.trim(),
+    };
+
+    setSubmitting(true);
+    try {
+      // 2. Send it as JSON
+      const res = await fetch(`${API_URL}/api/book-appointment`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      // 3. React to the result
+      if (res.status === 409) {
+        setMessages((m) => [
+          ...m,
+          { role: "assistant", text: "Sorry, that time was just taken. Please pick another one." },
+        ]);
+        setBooking({ ...booking, slot: null });
+        return;
+      }
+      if (!res.ok) throw new Error();
+
+      const data = await res.json();
+      const nice = new Date(`${date}T00:00`).toLocaleDateString(undefined, {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+      });
+      setMessages((m) => [
+        ...m,
+        {
+          role: "assistant",
+          text: `Your appointment is booked: ${service}, ${nice}, at ${formatTime(slot.time)}.${
+            data.code ? ` Your booking code is ${data.code}.` : ""
+          }`,
+        },
+      ]);
+      setBookingOpen(false);
+      setBooking(EMPTY_BOOKING);
+    } catch {
+      setMessages((m) => [
+        ...m,
+        { role: "assistant", text: "Sorry, something went wrong. Please try again." },
+      ]);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   async function testConnection() {
@@ -124,12 +206,15 @@ function App() {
         <Assistant
           messages={messages}
           send={send}
+          services={services}
+          servicesStatus={servicesStatus}
           bookingOpen={bookingOpen}
           setBookingOpen={setBookingOpen}
           startBooking={startBooking}
           booking={booking}
           setBooking={setBooking}
           submitBooking={submitBooking}
+          submitting={submitting}
         />
       )}
 
@@ -202,19 +287,53 @@ function Home({ onAsk, onBook, onOpen }) {
 function Assistant({
   messages,
   send,
+  services,
+  servicesStatus,
   bookingOpen,
   setBookingOpen,
   startBooking,
   booking,
   setBooking,
   submitBooking,
+  submitting,
 }) {
   const [text, setText] = useState("");
   const endRef = useRef(null);
+  const [slots, setSlots] = useState([]);
+  const [slotsStatus, setSlotsStatus] = useState("idle"); // idle | loading | ready | error
+
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
   }, [messages, bookingOpen]);
+
+  useEffect(() => {
+    if (!booking.date) {
+      setSlots([]);
+      setSlotsStatus("idle");
+      return;
+    }
+    const controller = new AbortController();
+    setSlotsStatus("loading");
+    setSlots([]);
+
+    fetch(`${API_URL}/api/available-slots?date=${booking.date}`, { signal: controller.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error();
+        return res.json();
+      })
+      .then((data) => {
+        setSlots(data.slots);
+        setSlotsStatus("ready");
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") setSlotsStatus("error");
+      });
+
+    return () => controller.abort();
+  }, [booking.date]);
+
+
 
   function submit(e) {
     e.preventDefault();
@@ -222,10 +341,27 @@ function Assistant({
     setText("");
   }
 
-  const ready = booking.service && booking.date && booking.time;
+  const update = (field, value) => setBooking({ ...booking, [field]: value });
+
+  const emailOk = /^\S+@\S+\.\S+$/.test(booking.email.trim());
+  const ready =
+    booking.service &&
+    booking.date &&
+    booking.slot &&
+    booking.name.trim() &&
+    booking.phone.trim().length >= 7 &&
+    emailOk;
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
     .toISOString()
     .split("T")[0];
+
+  const placeholder = {
+    idle: "Pick a date first",
+    loading: "Loading times...",
+    error: "Couldn't load times",
+    ready: slots.length ? "Select a time" : "No times available",
+  }[slotsStatus];
+
 
   return (
     <section className="assistant-page">
@@ -258,18 +394,26 @@ function Assistant({
           {bookingOpen ? (
             <div className="booking-form">
               <div className="field-label">Service</div>
-              <div className="chips">
-                {SERVICES.map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    className={`chip ${booking.service === s ? "selected" : ""}`}
-                    onClick={() => setBooking({ ...booking, service: s })}
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
+                <div className="chips">
+                  {servicesStatus === "loading" && (
+                    <span className="form-hint">Loading services...</span>
+                  )}
+                  {servicesStatus === "error" && (
+                    <span className="form-hint">Couldn't load services. Please try again later.</span>
+                  )}
+                  {services.map((s) => (
+                    <button
+                      key={s.name_en}
+                      type="button"
+                      className={`chip ${booking.service === s.name_en ? "selected" : ""}`}
+                      onClick={() => setBooking({ ...booking, service: s.name_en })}
+                    >
+                      {s.name_en}
+                    </button>
+                  ))}
+                </div>
+
+              
 
               <div className="booking-row">
                 <label>
@@ -278,29 +422,74 @@ function Assistant({
                     type="date"
                     min={today}
                     value={booking.date}
-                    onChange={(e) => setBooking({ ...booking, date: e.target.value })}
+                    onChange={(e) => setBooking({ ...booking, date: e.target.value, slot: null })}
                   />
                 </label>
-                <div>
-                  <div className="field-label">Time</div>
-                  <div className="chips">
-                    {TIMES.map((t) => (
-                      <button
-                        key={t}
-                        type="button"
-                        className={`chip ${booking.time === t ? "selected" : ""}`}
-                        onClick={() => setBooking({ ...booking, time: t })}
-                      >
-                        {t}
-                      </button>
+                <label>
+                  <span className="field-label">Time</span>
+                  <select
+                    value={booking.slot ? String(booking.slot.id) : ""}
+                    disabled={slotsStatus !== "ready" || slots.length === 0}
+                    onChange={(e) =>
+                      setBooking({
+                        ...booking,
+                        slot: slots.find((s) => String(s.id) === e.target.value) || null,
+                      })
+                    }
+                  >
+                    <option value="">{placeholder}</option>
+                    {slots.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {formatTime(s.time)}
+                      </option>
                     ))}
-                  </div>
-                </div>
+                  </select>
+                </label>
               </div>
 
+              <div className="booking-row">
+                <label>
+                  <span className="field-label">Full name</span>
+                  <input
+                    type="text"
+                    autoComplete="name"
+                    value={booking.name}
+                    onChange={(e) => update("name", e.target.value)}
+                  />
+                </label>
+                <label>
+                  <span className="field-label">Phone</span>
+                  <input
+                    type="tel"
+                    autoComplete="tel"
+                    value={booking.phone}
+                    onChange={(e) => update("phone", e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <label>
+                <span className="field-label">Email</span>
+                <input
+                  type="email"
+                  autoComplete="email"
+                  value={booking.email}
+                  onChange={(e) => update("email", e.target.value)}
+                />
+              </label>
+
+              <label>
+                <span className="field-label">Notes (optional)</span>
+                <textarea
+                  rows={3}
+                  value={booking.notes}
+                  onChange={(e) => update("notes", e.target.value)}
+                />
+              </label>
+
               <div className="booking-actions">
-                <button className="booking-submit" disabled={!ready} onClick={submitBooking}>
-                  Request appointment
+                <button className="booking-submit" disabled={!ready || submitting} onClick={submitBooking}>
+                  {submitting ? "Sending..." : "Request appointment"}
                 </button>
                 <button className="cancel-booking" onClick={() => setBookingOpen(false)}>
                   Cancel
