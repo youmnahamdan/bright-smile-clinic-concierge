@@ -1,22 +1,23 @@
 import os
 
 from datetime import date
-import psycopg
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Cookie, Response
 from fastapi.middleware.cors import CORSMiddleware
 
-from anthropic import Anthropic
-
+from schemas import ChatRequest
 from services.booking.service import reserve_appointment
 from services.booking.booking_db import available_slots
 from services.booking.schemas import BookingRequest
-
+from services.agent.agent import ask_assistant, SESSION_TTL
+from services.agent.schemas import Message
 from logger.logger import logger
 
 load_dotenv()
 
-app = FastAPI(title="Bright Smile Clinic Concierge")
+app = FastAPI(
+    title="Bright Smile Clinic Concierge",
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -31,53 +32,27 @@ def health():
     return {"status": "ok"}
 
 
-@app.post("/api/hello")
-def hello():
-    try:
-        with psycopg.connect(os.environ["DB_CONNECTION_STRING"]) as connection:
-            connection.execute("SELECT 1")
-
-        client = Anthropic()
-        response = client.messages.create(
-            model=os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5"),
-            max_tokens=1024,
-            messages=[
-                {
-                    "role": "user",
-                    "content": "Reply with a short friendly greeting for Bright Smile Dental Center.",
-                }
-            ],
-        )
-
-        output_text = response.content[0].text
-
-        logger.info(f"Claude's Response: {output_text}")
-        logger.info(f"Claude's Response Object: {response}")
-
-        return {
-            "database": "connected",
-            "message": output_text,
-        }
-
-    except Exception as e:
-        logger.error(f"Error in /api/hello endpoint: {str(e)}")
-        raise HTTPException(
-            status_code=503,
-            detail=f"The demo service is temporarily unavailable. {str(e)}",
-        )
-
-
 @app.post("/api/bright-smile-concierge")
-def bright_smile_concierge():
+def bright_smile_concierge(
+    body: ChatRequest, response: Response, session_id: str | None = Cookie(default=None)
+) -> Message:
     try:
-        # call the assistant function here
-        # remove the hello endpoint
-        pass
-    except Exception as e:
-        logger.error(f"Error in /api/bright-smile-concierge endpoint: {str(e)}")
+        session_id, reply = ask_assistant(
+            session_id, Message(role="user", content=body.message)
+        )
+        response.set_cookie(
+            key="session_id",
+            value=session_id,
+            httponly=True,  # JavaScript on the page can't read it
+            secure=os.getenv("COOKIE_SECURE", "false") == "true",
+            samesite="lax",
+            max_age=SESSION_TTL,
+        )
+        return reply
+    except Exception:
+        logger.exception("Error in /api/bright-smile-concierge endpoint")
         raise HTTPException(
-            status_code=503,
-            detail=f"The demo service is temporarily unavailable. {str(e)}",
+            status_code=503, detail="The service is temporarily unavailable."
         )
 
 
@@ -90,21 +65,20 @@ def book_appointment(booking_info: BookingRequest):
         booking_info (BookingRequest): A pydantic model containing booking details such as:
     """
     # book_appointment(booking_info, platform)
-    logger.info(f"Type of booking info received: {type(booking_info)}")
-    logger.info(f"Booking info received: {booking_info}")
+    logger.info(f"Booking info received.")
 
     status = reserve_appointment(booking_info, platform="email")
     return {"status": status}
 
 
 @app.get("/api/available-slots")
-def get_available_slots(date: date):
+def get_available_slots(day: date):
     """
     Gets the avaiable booking slots for the selected date.
     Returns:
         - List of dectionaries with available slots for the given date as the form {id: ID, time: Time}.
     """
-    return {"slots": available_slots(date)}
+    return {"slots": available_slots(day)}
 
 
 @app.get("/api/services")
@@ -117,3 +91,18 @@ def get_services():
     from config import SERVICES
 
     return {"services": [{"name_en": s[0], "name_ar": s[1]} for s in SERVICES]}
+
+
+# @app.post("/api/ingest-files")
+# def ingestion_pipeline():
+#     try:
+
+#         ingestion_summary = ingest_knowledge_files(generate_knowledge_path_list())
+#         logger.debug(f"Ingestion Summary: {ingestion_summary}")
+#         return ingestion_summary
+#     except Exception as e:
+#         logger.error(f"Error in /api/ingest-files endpoint: {str(e)}")
+#         raise HTTPException(
+#             status_code=503,
+#             detail=f"The demo service is temporarily unavailable. {str(e)}",
+#         )

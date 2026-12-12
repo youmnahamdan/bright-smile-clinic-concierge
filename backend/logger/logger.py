@@ -2,7 +2,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-LOGS_DIR = Path("logs")
+LOGS_DIR = Path(Path(__file__).parent / "logs")
 FILE_NAME = "app.log"
 
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -10,7 +10,7 @@ LOG_FILE_PATH = LOGS_DIR / FILE_NAME
 
 # 1. Create the logger
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)
+logger.setLevel(logging.DEBUG)
 
 # Prevent duplicate logs if this module is imported multiple times
 if not logger.handlers:
@@ -36,4 +36,4 @@ if not logger.handlers:
 
     # 5. Attach handlers to the logger
     logger.addHandler(circular_handler)
-    logger.addHandler(console_handler)
+    # logger.addHandler(console_handler)

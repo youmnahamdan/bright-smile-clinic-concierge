@@ -7,3 +7,4 @@ httpx
 anthropic
 pydantic
 langchain_text_splitters
+pydantic[email]
