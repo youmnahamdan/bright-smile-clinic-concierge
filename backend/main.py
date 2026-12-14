@@ -1,28 +1,42 @@
 import os
-
 from datetime import date
-import psycopg
+
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-
-from anthropic import Anthropic
-
-from services.booking.service import reserve_appointment
-from services.booking.booking_db import available_slots
-from services.booking.schemas import BookingRequest
-
-from logger.logger import logger
 
 load_dotenv()
 
-app = FastAPI(title="Bright Smile Clinic Concierge")
+from fastapi import Cookie, FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
+
+from schemas import ChatRequest
+from services.booking.service import reserve_appointment, SlotTakenError
+from services.booking.booking_db import available_slots
+from services.booking.schemas import BookingRequest
+from services.agent.agent import ask_assistant, SESSION_TTL
+from services.agent.schemas import Message
+from logger.logger import logger
+
+limiter = Limiter(key_func=get_remote_address)
+
+IS_PROD = os.getenv("ENV") == "production"
+app = FastAPI(
+    title="Bright Smile Clinic Concierge",
+    docs_url=None if IS_PROD else "/docs",
+    redoc_url=None if IS_PROD else "/redoc",
+    openapi_url=None if IS_PROD else "/openapi.json",
+)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
 )
 
 
@@ -31,80 +45,59 @@ def health():
     return {"status": "ok"}
 
 
-@app.post("/api/hello")
-def hello():
-    try:
-        with psycopg.connect(os.environ["DB_CONNECTION_STRING"]) as connection:
-            connection.execute("SELECT 1")
-
-        client = Anthropic()
-        response = client.messages.create(
-            model=os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5"),
-            max_tokens=1024,
-            messages=[
-                {
-                    "role": "user",
-                    "content": "Reply with a short friendly greeting for Bright Smile Dental Center.",
-                }
-            ],
-        )
-
-        output_text = response.content[0].text
-
-        logger.info(f"Claude's Response: {output_text}")
-        logger.info(f"Claude's Response Object: {response}")
-
-        return {
-            "database": "connected",
-            "message": output_text,
-        }
-
-    except Exception as e:
-        logger.error(f"Error in /api/hello endpoint: {str(e)}")
-        raise HTTPException(
-            status_code=503,
-            detail=f"The demo service is temporarily unavailable. {str(e)}",
-        )
-
-
 @app.post("/api/bright-smile-concierge")
-def bright_smile_concierge():
+@limiter.limit("10/minute;200/day")
+def bright_smile_concierge(
+    request: Request,
+    body: ChatRequest,
+    response: Response,
+    session_id: str | None = Cookie(default=None),
+) -> Message:
     try:
-        # call the assistant function here
-        # remove the hello endpoint
-        pass
-    except Exception as e:
-        logger.error(f"Error in /api/bright-smile-concierge endpoint: {str(e)}")
+        session_id, reply = ask_assistant(
+            session_id, Message(role="user", content=body.message)
+        )
+        response.set_cookie(
+            key="session_id",
+            value=session_id,
+            httponly=True,  # JavaScript on the page can't read it
+            secure=os.getenv("COOKIE_SECURE", "false") == "true",
+            samesite="lax",
+            max_age=SESSION_TTL,
+        )
+        return reply
+    except Exception:
+        logger.exception("Error in /api/bright-smile-concierge endpoint")
         raise HTTPException(
-            status_code=503,
-            detail=f"The demo service is temporarily unavailable. {str(e)}",
+            status_code=503, detail="The service is temporarily unavailable."
         )
 
 
 @app.post("/api/book-appointment")
-def book_appointment(booking_info: BookingRequest):
+@limiter.limit("5/minute")
+def book_appointment(request: Request, booking_info: BookingRequest):
     """
     Book an appointment by saving the booking information to the database and confirming the booking.
 
     Args:
         booking_info (BookingRequest): A pydantic model containing booking details such as:
     """
-    # book_appointment(booking_info, platform)
-    logger.info(f"Type of booking info received: {type(booking_info)}")
-    logger.info(f"Booking info received: {booking_info}")
-
-    status = reserve_appointment(booking_info, platform="email")
-    return {"status": status}
+    logger.info("Booking request received")
+    try:
+        return reserve_appointment(booking_info, platform="email")
+    except SlotTakenError:
+        raise HTTPException(status_code=409, detail="That time was just taken.")
 
 
 @app.get("/api/available-slots")
-def get_available_slots(date: date):
+@limiter.limit("30/minute")
+def get_available_slots(request: Request, day: date):
     """
     Gets the avaiable booking slots for the selected date.
     Returns:
         - List of dectionaries with available slots for the given date as the form {id: ID, time: Time}.
     """
-    return {"slots": available_slots(date)}
+    return {"slots": available_slots(day)}
 
 
 @app.get("/api/services")

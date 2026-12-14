@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import "./App.css";
 import logo from "./assets/logo.svg";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const API_URL = import.meta.env.VITE_API_URL ?? "";  //|| "http://localhost:8000";
 const SUGGESTIONS = ["What services do you offer?", "What are your opening hours?"];
 
 const GREETING = {
@@ -40,6 +40,24 @@ function formatTime(t) {
     });
   }
 
+async function sendMessage(message) {
+  let res;
+  try {
+    res = await fetch(`${API_URL}/api/bright-smile-concierge`, {
+      method: "POST",
+      credentials: "include", // send and receive the session cookie
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message }),
+    });
+  } catch {
+    throw new Error("Can't reach the assistant right now. Please try again or call the clinic.");
+  }
+  if (res.status === 429) throw new Error("You're sending messages too quickly. Please wait a moment.");
+  if (!res.ok) throw new Error("The assistant is unavailable. Please try again or call the clinic.");
+  const data = await res.json();
+  return data.content;
+}
+
 function App() {
   const [route, setRoute] = useState(getRoute);
   const [messages, setMessages] = useState([GREETING]);
@@ -49,6 +67,7 @@ function App() {
   const [apiStatus, setApiStatus] = useState("");
   const [services, setServices] = useState([]);
   const [servicesStatus, setServicesStatus] = useState("loading"); // loading | ready | error
+  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -79,17 +98,20 @@ function App() {
     window.location.hash = page === "assistant" ? "#/assistant" : "#/";
   }
 
-  function send(text) {
+  async function send(text) {
     const clean = text.trim();
-    if (!clean) return;
-    setMessages((m) => [
-      ...m,
-      { role: "user", text: clean },
-      {
-        role: "assistant",
-        text: "Thanks for your message! I'll be able to answer once the AI service is connected.",
-      },
-    ]);
+    if (!clean || loading) return;
+
+    setMessages((m) => [...m, { role: "user", text: clean }]);
+    setLoading(true);
+    try {
+      const reply = await sendMessage(clean);
+      setMessages((m) => [...m, { role: "assistant", text: reply }]);
+    } catch (err) {
+      setMessages((m) => [...m, { role: "assistant", text: err.message }]);
+    } finally {
+      setLoading(false);
+    }
   }
 
   function startBooking() {
@@ -114,7 +136,7 @@ function App() {
     // 1. Build exactly what the API expects
     const payload = {
       name: name.trim(),
-      email: email.trim(),
+      email: email.trim() || null,
       phone: phone.trim(),
       date,                  // "2026-12-07"
       time: slot.time,       // "13:30"
@@ -173,7 +195,7 @@ function App() {
   async function testConnection() {
     setApiStatus("Checking...");
     try {
-      const res = await fetch(`${API_URL}/api/hello`, { method: "POST" });
+      const res = await fetch(`${API_URL}/health`);
       if (!res.ok) throw new Error();
       setApiStatus("Connected");
     } catch {
@@ -215,6 +237,7 @@ function App() {
           setBooking={setBooking}
           submitBooking={submitBooking}
           submitting={submitting}
+          loading={loading}
         />
       )}
 
@@ -264,6 +287,7 @@ function Home({ onAsk, onBook, onOpen }) {
           <input
             type="text"
             value={text}
+            maxLength={1000}
             onChange={(e) => setText(e.target.value)}
             placeholder="Try it: ask the receptionist a question"
             aria-label="Ask the receptionist"
@@ -296,6 +320,7 @@ function Assistant({
   setBooking,
   submitBooking,
   submitting,
+  loading
 }) {
   const [text, setText] = useState("");
   const endRef = useRef(null);
@@ -305,7 +330,7 @@ function Assistant({
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
-  }, [messages, bookingOpen]);
+  }, [messages, bookingOpen, loading]);
 
   useEffect(() => {
     if (!booking.date) {
@@ -317,7 +342,7 @@ function Assistant({
     setSlotsStatus("loading");
     setSlots([]);
 
-    fetch(`${API_URL}/api/available-slots?date=${booking.date}`, { signal: controller.signal })
+    fetch(`${API_URL}/api/available-slots?day=${booking.date}`, { signal: controller.signal })
       .then((res) => {
         if (!res.ok) throw new Error();
         return res.json();
@@ -343,7 +368,8 @@ function Assistant({
 
   const update = (field, value) => setBooking({ ...booking, [field]: value });
 
-  const emailOk = /^\S+@\S+\.\S+$/.test(booking.email.trim());
+  const email = booking.email.trim();
+  const emailOk = email === "" || /^\S+@\S+\.\S+$/.test(email);
   const ready =
     booking.service &&
     booking.date &&
@@ -390,6 +416,13 @@ function Assistant({
               <div className="message-bubble">{m.text}</div>
             </div>
           ))}
+
+          {loading && (
+            <div className="message-row assistant">
+              <div className="message-avatar"><Sparkle /></div>
+              <div className="message-bubble">Typing…</div>
+            </div>
+          )}
 
           {bookingOpen ? (
             <div className="booking-form">
@@ -469,13 +502,16 @@ function Assistant({
               </div>
 
               <label>
-                <span className="field-label">Email</span>
+                <span className="field-label">Email (Optional)</span>
                 <input
                   type="email"
                   autoComplete="email"
                   value={booking.email}
                   onChange={(e) => update("email", e.target.value)}
                 />
+                {!emailOk && (
+                  <span className="form-hint">Please enter a valid email or leave it empty.</span>
+                )}
               </label>
 
               <label>
@@ -515,11 +551,12 @@ function Assistant({
           <input
             type="text"
             placeholder="Type your message"
+            maxLength={1000}
             value={text}
             onChange={(e) => setText(e.target.value)}
             aria-label="Message the receptionist"
           />
-          <button type="submit" disabled={!text.trim()}>
+          <button type="submit" disabled={!text.trim() || loading}>
             Send
           </button>
         </form>
