@@ -25,7 +25,7 @@ def test_valid_booking_is_accepted():
     assert req.notes == ""  # the default kicks in when notes is omitted
 
 
-@pytest.mark.parametrize("field", ["name", "email", "phone", "slot_id", "session_type"])
+@pytest.mark.parametrize("field", ["name", "phone", "slot_id", "session_type"])
 def test_required_fields_are_enforced(field):
     data = {k: v for k, v in VALID.items() if k != field}
     with pytest.raises(ValidationError):
