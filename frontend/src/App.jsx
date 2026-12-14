@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import "./App.css";
 import logo from "./assets/logo.svg";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const API_URL = import.meta.env.VITE_API_URL ?? "";  //|| "http://localhost:8000";
 const SUGGESTIONS = ["What services do you offer?", "What are your opening hours?"];
 
 const GREETING = {
@@ -136,7 +136,7 @@ function App() {
     // 1. Build exactly what the API expects
     const payload = {
       name: name.trim(),
-      email: email.trim(),
+      email: email.trim() || null,
       phone: phone.trim(),
       date,                  // "2026-12-07"
       time: slot.time,       // "13:30"
@@ -368,7 +368,8 @@ function Assistant({
 
   const update = (field, value) => setBooking({ ...booking, [field]: value });
 
-  const emailOk = /^\S+@\S+\.\S+$/.test(booking.email.trim());
+  const email = booking.email.trim();
+  const emailOk = email === "" || /^\S+@\S+\.\S+$/.test(email);
   const ready =
     booking.service &&
     booking.date &&
@@ -501,13 +502,16 @@ function Assistant({
               </div>
 
               <label>
-                <span className="field-label">Email</span>
+                <span className="field-label">Email (Optional)</span>
                 <input
                   type="email"
                   autoComplete="email"
                   value={booking.email}
                   onChange={(e) => update("email", e.target.value)}
                 />
+                {!emailOk && (
+                  <span className="form-hint">Please enter a valid email or leave it empty.</span>
+                )}
               </label>
 
               <label>
