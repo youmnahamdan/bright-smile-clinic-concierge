@@ -29,7 +29,7 @@ TOOLS = [SEARCH_KNOWLEDGE]
 def run_search_knowledge(query: str) -> list[str]:
     retrieved_chunks = search_chunks(query, k=4)
     return [
-        f"File: {chunk["file_path"]}\nChunk Index: {chunk["chunk_index"]}\nContent: {chunk["content"]}"
+        f'File: {chunk["file_path"]}\nChunk Index: {chunk["chunk_index"]}\nContent: {chunk["content"]}'
         for chunk in retrieved_chunks
     ]
 
