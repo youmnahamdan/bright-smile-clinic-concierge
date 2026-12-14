@@ -4,11 +4,19 @@ from google.genai import types
 
 from config import EMBEDDING_DIM, EMBEDDING_MODEL
 
-_client = genai.Client(api_key=os.getenv("API"))
+_client = None
+
+
+def get_client() -> genai.Client:
+    global _client
+    if _client is None:
+        _client = genai.Client(api_key=os.getenv("API"))
+    return _client
 
 
 def _embed(text: str) -> list[float]:
-    result = _client.models.embed_content(
+
+    result = get_client().models.embed_content(
         model=EMBEDDING_MODEL,
         contents=text,
         config=types.EmbedContentConfig(output_dimensionality=EMBEDDING_DIM),

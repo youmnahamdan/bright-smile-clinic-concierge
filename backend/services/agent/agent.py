@@ -21,13 +21,22 @@ from services.agent.tools import TOOL_HANDLERS, TOOLS
 
 from logger.logger import logger
 
-_client = wrap_anthropic(
-    Anthropic(
-        api_key=os.environ.get("ANTHROPIC_API_KEY"),
-        max_retries=2,
-        timeout=API_TIMEOUT_SECONDS,
-    )
-)
+_client = None
+
+
+def get_client():
+    global _client
+    if _client is None:
+        _client = wrap_anthropic(
+            Anthropic(
+                api_key=os.environ.get("ANTHROPIC_API_KEY"),
+                max_retries=2,
+                timeout=API_TIMEOUT_SECONDS,
+            )
+        )
+
+    return _client
+
 
 _lock = threading.Lock()
 
@@ -61,7 +70,8 @@ def extract_text(response) -> str:
 
 def invoke_anthropic_messages(messages, tools=[]):
     logger.debug("System Prompt was loaded" if SYSTEM_PROMPT else "No System Prompt")
-    response = _client.messages.create(
+
+    response = get_client().messages.create(
         model=os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5"),
         max_tokens=MAX_OUTPUT_TOKENS,
         system=SYSTEM_PROMPT,
