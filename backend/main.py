@@ -1,29 +1,38 @@
 import os
-
 from datetime import date
+
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Cookie, Response
+
+load_dotenv()
+
+from fastapi import Cookie, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
 from schemas import ChatRequest
-from services.booking.service import reserve_appointment
+from services.booking.service import reserve_appointment, SlotTakenError
 from services.booking.booking_db import available_slots
 from services.booking.schemas import BookingRequest
 from services.agent.agent import ask_assistant, SESSION_TTL
 from services.agent.schemas import Message
 from logger.logger import logger
 
-load_dotenv()
+limiter = Limiter(key_func=get_remote_address)
 
 app = FastAPI(
     title="Bright Smile Clinic Concierge",
 )
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
 )
 
 
@@ -33,8 +42,12 @@ def health():
 
 
 @app.post("/api/bright-smile-concierge")
+@limiter.limit("10/minute;200/day")
 def bright_smile_concierge(
-    body: ChatRequest, response: Response, session_id: str | None = Cookie(default=None)
+    request: Request,
+    body: ChatRequest,
+    response: Response,
+    session_id: str | None = Cookie(default=None),
 ) -> Message:
     try:
         session_id, reply = ask_assistant(
@@ -57,22 +70,24 @@ def bright_smile_concierge(
 
 
 @app.post("/api/book-appointment")
-def book_appointment(booking_info: BookingRequest):
+@limiter.limit("5/minute")
+def book_appointment(request: Request, booking_info: BookingRequest):
     """
     Book an appointment by saving the booking information to the database and confirming the booking.
 
     Args:
         booking_info (BookingRequest): A pydantic model containing booking details such as:
     """
-    # book_appointment(booking_info, platform)
-    logger.info(f"Booking info received.")
-
-    status = reserve_appointment(booking_info, platform="email")
-    return {"status": status}
+    logger.info("Booking request received")
+    try:
+        return reserve_appointment(booking_info, platform="email")
+    except SlotTakenError:
+        raise HTTPException(status_code=409, detail="That time was just taken.")
 
 
 @app.get("/api/available-slots")
-def get_available_slots(day: date):
+@limiter.limit("30/minute")
+def get_available_slots(request: Request, day: date):
     """
     Gets the avaiable booking slots for the selected date.
     Returns:
@@ -91,18 +106,3 @@ def get_services():
     from config import SERVICES
 
     return {"services": [{"name_en": s[0], "name_ar": s[1]} for s in SERVICES]}
-
-
-# @app.post("/api/ingest-files")
-# def ingestion_pipeline():
-#     try:
-
-#         ingestion_summary = ingest_knowledge_files(generate_knowledge_path_list())
-#         logger.debug(f"Ingestion Summary: {ingestion_summary}")
-#         return ingestion_summary
-#     except Exception as e:
-#         logger.error(f"Error in /api/ingest-files endpoint: {str(e)}")
-#         raise HTTPException(
-#             status_code=503,
-#             detail=f"The demo service is temporarily unavailable. {str(e)}",
-#         )

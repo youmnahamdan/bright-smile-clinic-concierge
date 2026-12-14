@@ -1,17 +1,35 @@
 import os
+import threading
 import uuid
 import time
 from pathlib import Path
 
+import anthropic
 from anthropic import Anthropic
+from langsmith.wrappers import wrap_anthropic
 
-from config import MAX_OUTPUT_TOKENS, MAX_TOOL_ROUNDS, FALLBACK_TEXT
+from config import (
+    MAX_OUTPUT_TOKENS,
+    MAX_TOOL_ROUNDS,
+    FALLBACK_TEXT,
+    MAX_HISTORY_MESSAGES,
+    MAX_SESSIONS,
+    API_TIMEOUT_SECONDS,
+)
 from services.agent.schemas import Message
 from services.agent.tools import TOOL_HANDLERS, TOOLS
 
 from logger.logger import logger
 
-_client = Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
+_client = wrap_anthropic(
+    Anthropic(
+        api_key=os.environ.get("ANTHROPIC_API_KEY"),
+        max_retries=2,
+        timeout=API_TIMEOUT_SECONDS,
+    )
+)
+
+_lock = threading.Lock()
 
 _sessions: dict[str, dict] = {}  # id -> {"messages":[], "last_used"}
 SESSION_TTL = 30 * 60
@@ -21,15 +39,20 @@ SYSTEM_PROMPT = (Path(__file__).parent / "system_prompt.md").read_text()
 
 def get_session(session_id: str | None) -> tuple[str, list]:
     now = time.time()
-    # drop idle sessions
-    for sid in [s for s, v in _sessions.items() if now - v["last_used"] > SESSION_TTL]:
-        del _sessions[sid]
-    # unknown or missing ID -> brand new session
-    if session_id not in _sessions:
-        session_id = str(uuid.uuid4())
-        _sessions[session_id] = {"messages": [], "last_used": now}
-    _sessions[session_id]["last_used"] = now
-    return session_id, _sessions[session_id]["messages"]
+    with _lock:
+        for sid in [
+            s for s, v in _sessions.items() if now - v["last_used"] > SESSION_TTL
+        ]:
+            del _sessions[sid]
+        if session_id not in _sessions:
+            if (
+                len(_sessions) >= MAX_SESSIONS
+            ):  # evict the oldest instead of growing forever
+                del _sessions[min(_sessions, key=lambda s: _sessions[s]["last_used"])]
+            session_id = str(uuid.uuid4())
+            _sessions[session_id] = {"messages": [], "last_used": now}
+        _sessions[session_id]["last_used"] = now
+        return session_id, _sessions[session_id]["messages"]
 
 
 def extract_text(response) -> str:
@@ -72,48 +95,43 @@ def run_tool(block) -> dict:
 
 
 def ask_assistant(session_id: str | None, message: Message) -> tuple[str, Message]:
-    """
-    Send a message to the assistant and get a response.
+    session_id, history = get_session(session_id)
+    user_turn = {"role": "user", "content": message.content}
+    working = history + [user_turn]  # scratch copy for this turn only
 
-    Args:
-        session_id: conversation session id
-        message (Message): The message to send to the assistant.
+    try:
+        for _ in range(MAX_TOOL_ROUNDS):
+            response = invoke_anthropic_messages(working, TOOLS)
+            logger.debug(f"Raw assistant response: {response}")
 
-    Returns:
-        Message: The assistant's response message.
-        str: session ID
-    """
-    session_id, messages = get_session(session_id)
-    messages.append({"role": message.role, "content": message.content})
+            if response.stop_reason == "tool_use":
+                working.append({"role": "assistant", "content": response.content})
+                working.append(
+                    {
+                        "role": "user",
+                        "content": [
+                            run_tool(b)
+                            for b in response.content
+                            if b.type == "tool_use"
+                        ],
+                    }
+                )
+                continue
 
-    for _ in range(MAX_TOOL_ROUNDS):
-        response = invoke_anthropic_messages(messages, TOOLS)
-        logger.debug(f"Raw assistant response: {response}")
+            if response.stop_reason != "end_turn":
+                logger.warning(
+                    f"Unexpected stop reason by claude: {response.stop_reason}"
+                )
 
-        # stop_reason can be "tool_use" or "end_turn"
-        if response.stop_reason == "tool_use":
-            messages.append({"role": "assistant", "content": response.content})
-
-            messages.append(
-                {
-                    "role": "user",
-                    "content": [
-                        run_tool(block)
-                        for block in response.content
-                        if block.type == "tool_use"
-                    ],
-                }
-            )
-            continue
-
-        if response.stop_reason != "end_turn":
-            logger.warning(f"Unexpected stop reason by claude: {response.stop_reason}")
-
-        text = extract_text(response)
-        if text:
-            messages.append({"role": "assistant", "content": text})
-            return session_id, Message(role="assistant", content=text)
-        break
+            text = extract_text(response)
+            if text:
+                # commit only now, and only the plain text of the turn
+                history.extend([user_turn, {"role": "assistant", "content": text}])
+                del history[:-MAX_HISTORY_MESSAGES]
+                return session_id, Message(role="assistant", content=text)
+            break
+    except anthropic.APIError:
+        logger.exception("Anthropic API call failed")
 
     return session_id, Message(role="assistant", content=FALLBACK_TEXT)
 

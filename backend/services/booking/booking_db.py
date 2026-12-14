@@ -37,29 +37,29 @@ def available_slots(day: date) -> list[dict]:
     ]
 
 
-def save_booking(booking_info: dict):
-    """
-    Save the booking information to the database.
-
-    Args:
-        booking_info (dict): A dictionary containing booking details such as:
-            - email (str): User's email address
-            - name (str): User's name
-            - telegram (str): User's Telegram username or ID
-            - phone (str): User's phone number
-            - time (str): Booking time in user's timezone
-            - date (str): Booking date in user's timezone
-            - session_type (str): Type of dental operation
-            - notes (str): Additional notes provided by the user
-    """
-    pass  # Implementation for saving booking information to the database will go here
+def add_patient(conn, name: str, email: str | None, phone: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO patients (name, email, phone)
+        VALUES (%s, %s, %s)
+        ON CONFLICT (phone) DO NOTHING
+        """,
+        (name, email, phone),
+    )
 
 
-def retrieve_booking(booking_id: str):
-    # decide with what values to retrieve the booking
-    # also we currently don't have a place to view booking - we need a simple page cause the idea is about AI
-    pass
+def get_patient_id(conn, phone: str) -> int:
+    row = conn.execute("SELECT id FROM patients WHERE phone = %s", (phone,)).fetchone()
+    return row["id"]
 
 
-def retrieve_all_bookings():
-    pass
+def save_appointment(
+    conn, *, code: str, slot_id: int, service_name: str, patient_id: int, notes: str
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO appointments (code, slot_id, service_id, patient_id, notes)
+        VALUES (%s, %s, (SELECT id FROM services WHERE name_en = %s), %s, %s)
+        """,
+        (code, slot_id, service_name, patient_id, notes),
+    )

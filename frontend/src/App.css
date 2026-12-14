@@ -517,7 +517,7 @@ h1 {
   .nav-links a { padding: 6px 12px; font-size: 15px; }
   .hero-description { font-size: 17px; margin: 16px 0 24px; }
   .try-box { margin-top: 28px; padding-top: 20px; }
-  .message-bubble { max-width: 88%; }
+  .message-bubble { max-width: 88%; white-space: pre-wrap;}
   .quick-actions, .booking-form { margin-left: 0; }
   .booking-row { grid-template-columns: 1fr; }
   .online-indicator { display: none; }
